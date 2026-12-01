@@ -97,15 +97,6 @@ class Logger {
         if (!res.ok) console.log('Failed to send log to Grafana');
       })
       .catch(() => {});
-
-    // Temporary dual-send to self-hosted Loki via Cloudflare Quick Tunnel for CS 329 Curiosity Report
-    fetch('https://families-gradually-stuck-theories.trycloudflare.com/loki/api/v1/push', {
-      method: 'post',
-      body,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    }).catch(() => {});
   }
 }
 
