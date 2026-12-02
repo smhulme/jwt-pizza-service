@@ -167,3 +167,45 @@ test("unexpected error without statusCode triggers default 500 handler", async (
   spy.mockRestore();
 });
 
+test("non-admin cannot enable chaos", async () => {
+  const res = await request(app)
+    .put("/api/order/chaos/true")
+    .set("Authorization", `Bearer ${dinerToken}`);
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ chaos: false });
+});
+
+test("admin can toggle chaos and trigger random 500 on order creation", async () => {
+  const adminRes = await request(app)
+    .put("/api/auth")
+    .send({ email: "a@jwt.com", password: "admin" });
+  const adminToken = adminRes.body.token;
+
+  const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0.1);
+  try {
+    const enableRes = await request(app)
+      .put("/api/order/chaos/true")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(enableRes.status).toBe(200);
+    expect(enableRes.body).toEqual({ chaos: true });
+
+    const orderRes = await request(app)
+      .post("/api/order")
+      .set("Authorization", `Bearer ${dinerToken}`)
+      .send({
+        franchiseId: 1,
+        storeId: 1,
+        items: [{ menuId: menuItemId, description: "Veggie", price: 0.05 }],
+      });
+    expect(orderRes.status).toBe(500);
+    expect(orderRes.body.message).toBe("Chaos monkey");
+  } finally {
+    randomSpy.mockRestore();
+    const disableRes = await request(app)
+      .put("/api/order/chaos/false")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(disableRes.status).toBe(200);
+    expect(disableRes.body).toEqual({ chaos: false });
+  }
+});
+
