@@ -70,18 +70,89 @@ authRouter.post(
   })
 );
 
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILED_PER_ACCOUNT = 5;
+const MAX_FAILED_PER_IP = 15;
+const failedByAccount = new Map();
+const failedByIp = new Map();
+
+function pruneAttempts(store, key, now) {
+  const attempts = store.get(key);
+  if (!attempts) return [];
+  const recent = attempts.filter((ts) => now - ts < LOGIN_WINDOW_MS);
+  if (recent.length > 0) {
+    store.set(key, recent);
+  } else {
+    store.delete(key);
+  }
+  return recent;
+}
+
+function recordAttempt(store, key, now) {
+  const recent = pruneAttempts(store, key, now);
+  recent.push(now);
+  store.set(key, recent);
+}
+
+function getClientIp(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function getAccountKey(req) {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  return email ? `${getClientIp(req)}:${email}` : null;
+}
+
+function loginRateLimiter(req, res, next) {
+  const now = Date.now();
+  const ip = getClientIp(req);
+  const accountKey = getAccountKey(req);
+
+  const ipAttempts = pruneAttempts(failedByIp, ip, now);
+  const accountAttempts = accountKey ? pruneAttempts(failedByAccount, accountKey, now) : [];
+
+  const ipBlocked = ipAttempts.length >= MAX_FAILED_PER_IP;
+  const accountBlocked = accountAttempts.length >= MAX_FAILED_PER_ACCOUNT;
+
+  if (ipBlocked || accountBlocked) {
+    const oldestBlocking = Math.min(
+      ...(ipBlocked ? [ipAttempts[0]] : []),
+      ...(accountBlocked ? [accountAttempts[0]] : [])
+    );
+    const retryAfterSec = Math.max(1, Math.ceil((oldestBlocking + LOGIN_WINDOW_MS - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return res.status(429).json({ message: 'too many login attempts, please try again later' });
+  }
+  next();
+}
+
+authRouter.resetLoginRateLimit = () => {
+  failedByAccount.clear();
+  failedByIp.clear();
+};
+
 // login
 authRouter.put(
   '/',
+  loginRateLimiter,
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
+    const accountKey = getAccountKey(req);
     try {
       const user = await DB.getUser(email, password);
+      if (accountKey) {
+        failedByAccount.delete(accountKey);
+      }
       const auth = await setAuth(user);
       metrics.recordAuth(true);
       metrics.recordActiveUser(1);
       res.json({ user: user, token: auth });
     } catch (err) {
+      const now = Date.now();
+      recordAttempt(failedByIp, getClientIp(req), now);
+      if (accountKey) {
+        recordAttempt(failedByAccount, accountKey, now);
+      }
       metrics.recordAuth(false);
       throw err;
     }

@@ -163,7 +163,8 @@ test("unexpected error without statusCode triggers default 500 handler", async (
     .mockRejectedValueOnce(new Error("Unexpected failure"));
   const res = await request(app).get("/api/order/menu");
   expect(res.status).toBe(500);
-  expect(res.body.message).toBe("Unexpected failure");
+  expect(res.body.message).toBe("internal server error");
+  expect(res.body.stack).toBeUndefined();
   spy.mockRestore();
 });
 

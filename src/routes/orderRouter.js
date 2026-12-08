@@ -91,7 +91,14 @@ orderRouter.get(
   '/',
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    res.json(await DB.getOrders(req.user, req.query.page));
+    let page;
+    if (req.query.page !== undefined) {
+      page = Number(req.query.page);
+      if (!Number.isInteger(page) || page < 1) {
+        throw new StatusCodeError('invalid page parameter', 400);
+      }
+    }
+    res.json(await DB.getOrders(req.user, page));
   })
 );
 
@@ -110,9 +117,33 @@ orderRouter.post(
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
     const orderReq = req.body;
-    const order = await DB.addDinerOrder(req.user, orderReq);
-    const pizzaCount = (orderReq.items || []).length;
-    const totalPrice = (orderReq.items || []).reduce((sum, item) => sum + (Number(item.price) || 0), 0);
+    if (!Array.isArray(orderReq.items) || orderReq.items.length === 0) {
+      throw new StatusCodeError('order must contain at least one item', 400);
+    }
+
+    const menu = await DB.getMenu();
+    const menuById = new Map(menu.map((item) => [Number(item.id), item]));
+    const validatedItems = orderReq.items.map((item) => {
+      const menuItem = menuById.get(Number(item.menuId));
+      if (!menuItem) {
+        throw new StatusCodeError(`unknown menu item ${item.menuId}`, 400);
+      }
+      return {
+        menuId: menuItem.id,
+        description: menuItem.title,
+        price: Number(menuItem.price),
+      };
+    });
+
+    const sanitizedOrderReq = {
+      franchiseId: orderReq.franchiseId,
+      storeId: orderReq.storeId,
+      items: validatedItems,
+    };
+
+    const order = await DB.addDinerOrder(req.user, sanitizedOrderReq);
+    const pizzaCount = validatedItems.length;
+    const totalPrice = validatedItems.reduce((sum, item) => sum + item.price, 0);
 
     const factoryStart = Date.now();
     const factoryReqBody = { diner: { id: req.user.id, name: req.user.name, email: req.user.email }, order };

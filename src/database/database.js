@@ -134,19 +134,21 @@ class DB {
 
   async getUsers(page = 0, limit = 10, nameFilter = "*") {
     const connection = await this.getConnection();
-    const offset = page * limit;
+    const safePage = Math.max(0, Number.parseInt(page, 10) || 0);
+    const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 10));
+    const offset = safePage * safeLimit;
     const filter = nameFilter.replace(/\*/g, "%");
 
     try {
       let users = await this.query(
         connection,
-        `SELECT id, name, email FROM user WHERE name LIKE ? LIMIT ${limit + 1} OFFSET ${offset}`,
+        `SELECT id, name, email FROM user WHERE name LIKE ? LIMIT ${safeLimit + 1} OFFSET ${offset}`,
         [filter],
       );
 
-      const more = users.length > limit;
+      const more = users.length > safeLimit;
       if (more) {
-        users = users.slice(0, limit);
+        users = users.slice(0, safeLimit);
       }
 
       for (const u of users) {
@@ -170,20 +172,25 @@ class DB {
   async updateUser(userId, name, email, password) {
     const connection = await this.getConnection();
     try {
-      const params = [];
+      const updates = [];
+      const values = [];
       if (password) {
         const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+        updates.push("password=?");
+        values.push(hashedPassword);
       }
       if (email) {
-        params.push(`email='${email}'`);
+        updates.push("email=?");
+        values.push(email);
       }
       if (name) {
-        params.push(`name='${name}'`);
+        updates.push("name=?");
+        values.push(name);
       }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(", ")} WHERE id=${userId}`;
-        await this.query(connection, query);
+      if (updates.length > 0) {
+        values.push(userId);
+        const query = `UPDATE user SET ${updates.join(", ")} WHERE id=?`;
+        await this.query(connection, query, values);
       }
       return this.getUser(email, password);
     } finally {
@@ -233,10 +240,12 @@ class DB {
   async getOrders(user, page = 1) {
     const connection = await this.getConnection();
     try {
-      const offset = this.getOffset(page, config.db.listPerPage);
+      const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+      const limit = Math.max(1, Number.parseInt(config.db.listPerPage, 10) || 10);
+      const offset = this.getOffset(safePage, limit);
       const orders = await this.query(
         connection,
-        `SELECT id, franchiseId, storeId, date FROM dinerOrder WHERE dinerId=? LIMIT ${offset},${config.db.listPerPage}`,
+        `SELECT id, franchiseId, storeId, date FROM dinerOrder WHERE dinerId=? LIMIT ${offset},${limit}`,
         [user.id],
       );
       for (const order of orders) {
@@ -247,7 +256,7 @@ class DB {
         );
         order.items = items;
       }
-      return { dinerId: user.id, orders: orders, page };
+      return { dinerId: user.id, orders: orders, page: safePage };
     } finally {
       connection.end();
     }
@@ -343,19 +352,21 @@ class DB {
   async getFranchises(authUser, page = 0, limit = 10, nameFilter = "*") {
     const connection = await this.getConnection();
 
-    const offset = page * limit;
+    const safePage = Math.max(0, Number.parseInt(page, 10) || 0);
+    const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 10));
+    const offset = safePage * safeLimit;
     nameFilter = nameFilter.replace(/\*/g, "%");
 
     try {
       let franchises = await this.query(
         connection,
-        `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${limit + 1} OFFSET ${offset}`,
+        `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${safeLimit + 1} OFFSET ${offset}`,
         [nameFilter],
       );
 
-      const more = franchises.length > limit;
+      const more = franchises.length > safeLimit;
       if (more) {
-        franchises = franchises.slice(0, limit);
+        franchises = franchises.slice(0, safeLimit);
       }
 
       for (const franchise of franchises) {
@@ -521,16 +532,29 @@ class DB {
         }
 
         const [adminRows] = await connection.execute(
-          `SELECT 1 FROM user WHERE email = 'a@jwt.com'`,
+          `SELECT 1 FROM userRole WHERE role = ?`,
+          [Role.Admin],
         );
         if (adminRows.length === 0) {
-          const defaultAdmin = {
-            name: "常用名字",
-            email: "a@jwt.com",
-            password: "admin",
-            roles: [{ role: Role.Admin }],
-          };
-          await this.addUser(defaultAdmin, connection);
+          if (
+            (process.env.DEFAULT_ADMIN_EMAIL &&
+              process.env.DEFAULT_ADMIN_PASSWORD) ||
+            process.env.NODE_ENV === "test"
+          ) {
+            const defaultAdmin = {
+              name:
+                process.env.DEFAULT_ADMIN_NAME ||
+                (process.env.NODE_ENV === "test" ? "常用名字" : "admin"),
+              email: process.env.DEFAULT_ADMIN_EMAIL || "a@jwt.com",
+              password: process.env.DEFAULT_ADMIN_PASSWORD || "admin",
+              roles: [{ role: Role.Admin }],
+            };
+            await this.addUser(defaultAdmin, connection);
+          } else {
+            console.warn(
+              "No admin user exists; set DEFAULT_ADMIN_EMAIL and DEFAULT_ADMIN_PASSWORD to seed an initial admin",
+            );
+          }
         }
       } finally {
         connection.end();

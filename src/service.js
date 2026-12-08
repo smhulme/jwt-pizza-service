@@ -8,16 +8,35 @@ const config = require('./config.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
 
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://pizza.smhulme.click',
+  'http://localhost:5173',
+  'http://localhost:3000',
+];
+
+function getAllowedOrigins() {
+  if (process.env.ALLOWED_ORIGINS) {
+    return process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean);
+  }
+  return DEFAULT_ALLOWED_ORIGINS;
+}
+
 const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
 app.use(metrics.requestTracker);
 app.use(express.json());
 app.use(logger.httpLogger);
 app.use(setAuthUser);
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+  const origin = req.headers.origin;
+  if (origin && getAllowedOrigins().includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
   next();
 });
 
@@ -52,7 +71,7 @@ app.use('*', (req, res) => {
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
   logger.unhandledErrorLogger(err, req);
-  res.status(err.statusCode ?? 500).json({ message: err.message, stack: err.stack });
+  res.status(err.statusCode ?? 500).json({ message: err.statusCode ? err.message : 'internal server error' });
   next();
 });
 
