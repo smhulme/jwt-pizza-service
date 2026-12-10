@@ -40,25 +40,27 @@ orderRouter.docs = [
     example: `curl -X POST localhost:3000/api/order -H 'Content-Type: application/json' -d '{"franchiseId": 1, "storeId":1, "items":[{ "menuId": 1, "description": "Veggie", "price": 0.05 }]}'  -H 'Authorization: Bearer tttttt'`,
     response: { order: { franchiseId: 1, storeId: 1, items: [{ menuId: 1, description: 'Veggie', price: 0.05 }], id: 1 }, jwt: '1111111111' },
   },
-  {
-    method: 'PUT',
-    path: '/api/order/chaos/:state',
-    requiresAuth: true,
-    description: 'Enable or disable chaos testing (Admin only)',
-    example: `curl -X PUT localhost:3000/api/order/chaos/true -H 'Authorization: Bearer tttttt'`,
-    response: { chaos: true },
-  },
 ];
+
+function isChaosEndpointEnabled() {
+  return process.env.ENABLE_CHAOS_ENDPOINT === 'true';
+}
 
 let enableChaos = false;
 orderRouter.put(
   '/chaos/:state',
+  (req, res, next) => {
+    if (!isChaosEndpointEnabled()) {
+      return res.status(404).json({ message: 'unknown endpoint' });
+    }
+    next();
+  },
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
-    if (req.user.isRole(Role.Admin)) {
-      enableChaos = req.params.state === 'true';
+    if (!req.user.isRole(Role.Admin)) {
+      throw new StatusCodeError('unable to modify chaos state', 403);
     }
-
+    enableChaos = req.params.state === 'true';
     res.json({ chaos: enableChaos });
   })
 );
@@ -81,6 +83,13 @@ orderRouter.put(
     }
 
     const addMenuItemReq = req.body;
+    if (
+      typeof addMenuItemReq?.price !== 'number' ||
+      !Number.isFinite(addMenuItemReq.price) ||
+      addMenuItemReq.price < 0
+    ) {
+      throw new StatusCodeError('invalid menu item price', 400);
+    }
     await DB.addMenuItem(addMenuItemReq);
     res.send(await DB.getMenu());
   })
@@ -104,7 +113,7 @@ orderRouter.get(
 
 // chaos middleware
 orderRouter.post('/', (req, res, next) => {
-  if (enableChaos && Math.random() < 0.5) {
+  if (isChaosEndpointEnabled() && enableChaos && Math.random() < 0.5) {
     metrics.recordPizzaPurchase(false, 0, 0, 0);
     throw new StatusCodeError('Chaos monkey', 500);
   }
@@ -124,14 +133,21 @@ orderRouter.post(
     const menu = await DB.getMenu();
     const menuById = new Map(menu.map((item) => [Number(item.id), item]));
     const validatedItems = orderReq.items.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new StatusCodeError('invalid order item', 400);
+      }
       const menuItem = menuById.get(Number(item.menuId));
       if (!menuItem) {
         throw new StatusCodeError(`unknown menu item ${item.menuId}`, 400);
       }
+      const price = Number(menuItem.price);
+      if (!Number.isFinite(price) || price < 0) {
+        throw new StatusCodeError('invalid menu item price', 500);
+      }
       return {
         menuId: menuItem.id,
         description: menuItem.title,
-        price: Number(menuItem.price),
+        price,
       };
     });
 

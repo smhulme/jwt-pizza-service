@@ -186,3 +186,23 @@ test("franchisee can create store in own franchise and delete it", async () => {
     .set("Authorization", `Bearer ${adminToken}`);
 });
 
+test("delete franchise unauthorized without token and forbidden for diner", async () => {
+  const unauthRes = await request(app).delete("/api/franchise/1");
+  expect(unauthRes.status).toBe(401);
+
+  const dinerRes = await request(app)
+    .delete("/api/franchise/1")
+    .set("Authorization", `Bearer ${token}`);
+  expect(dinerRes.status).toBe(403);
+});
+
+test("get franchises rejects non-numeric limit or page without stack trace", async () => {
+  const sqliRes = await request(app).get("/api/franchise?page=0&limit=1%20AND%20SLEEP(3)&name=*");
+  expect(sqliRes.status).toBe(400);
+  expect(sqliRes.body.stack).toBeUndefined();
+
+  const badPageRes = await request(app).get("/api/franchise?page=abc&limit=10&name=*");
+  expect(badPageRes.status).toBe(400);
+  expect(badPageRes.body.stack).toBeUndefined();
+});
+

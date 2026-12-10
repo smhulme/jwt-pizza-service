@@ -7,6 +7,17 @@ const metrics = require('../metrics.js');
 
 const authRouter = express.Router();
 
+const JWT_ALGORITHM = 'HS256';
+const DEFAULT_JWT_EXPIRES_IN = '1h';
+
+function getJwtSecret() {
+  return process.env.JWT_SECRET || config.jwtSecret;
+}
+
+function getJwtExpiresIn() {
+  return process.env.JWT_EXPIRES_IN || DEFAULT_JWT_EXPIRES_IN;
+}
+
 authRouter.docs = [
   {
     method: 'POST',
@@ -19,8 +30,8 @@ authRouter.docs = [
     method: 'PUT',
     path: '/api/auth',
     description: 'Login existing user',
-    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json'`,
-    response: { user: { id: 1, name: '常用名字', email: 'a@jwt.com', roles: [{ role: 'admin' }] }, token: 'tttttt' },
+    example: `curl -X PUT localhost:3000/api/auth -d '{"email":"admin@example.com", "password":"<password>"}' -H 'Content-Type: application/json'`,
+    response: { user: { id: 1, name: '常用名字', email: 'admin@example.com', roles: [{ role: 'admin' }] }, token: 'tttttt' },
   },
   {
     method: 'DELETE',
@@ -38,10 +49,17 @@ async function setAuthUser(req, res, next) {
     try {
       if (await DB.isLoggedIn(token)) {
         // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret);
+        req.user = jwt.verify(token, getJwtSecret(), { algorithms: [JWT_ALGORITHM] });
         req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === 'TokenExpiredError') {
+        try {
+          await DB.logoutUser(token);
+        } catch {
+          // Ignore cleanup errors for expired tokens
+        }
+      }
       req.user = null;
     }
   }
@@ -60,8 +78,15 @@ authRouter.authenticateToken = (req, res, next) => {
 authRouter.post(
   '/',
   asyncHandler(async (req, res) => {
-    const { name, email, password } = req.body;
-    if (!name || !email || !password) {
+    const { name, email, password } = req.body || {};
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      typeof password !== 'string' ||
+      !password
+    ) {
       return res.status(400).json({ message: 'name, email, and password are required' });
     }
     const user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
@@ -136,8 +161,17 @@ authRouter.put(
   '/',
   loginRateLimiter,
   asyncHandler(async (req, res) => {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
     const accountKey = getAccountKey(req);
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+      const now = Date.now();
+      recordAttempt(failedByIp, getClientIp(req), now);
+      if (accountKey) {
+        recordAttempt(failedByAccount, accountKey, now);
+      }
+      metrics.recordAuth(false);
+      return res.status(400).json({ message: 'email and password are required' });
+    }
     try {
       const user = await DB.getUser(email, password);
       if (accountKey) {
@@ -171,7 +205,16 @@ authRouter.delete(
 );
 
 async function setAuth(user) {
-  const token = jwt.sign(user, config.jwtSecret);
+  const payload = {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    roles: user.roles,
+  };
+  const token = jwt.sign(payload, getJwtSecret(), {
+    algorithm: JWT_ALGORITHM,
+    expiresIn: getJwtExpiresIn(),
+  });
   await DB.loginUser(user.id, token);
   return token;
 }

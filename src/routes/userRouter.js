@@ -41,12 +41,12 @@ userRouter.docs = [
     path: "/api/user/:userId",
     requiresAuth: true,
     description: "Update user",
-    example: `curl -X PUT localhost:3000/api/user/1 -d '{"name":"常用名字", "email":"a@jwt.com", "password":"admin"}' -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt'`,
+    example: `curl -X PUT localhost:3000/api/user/1 -d '{"name":"常用名字", "email":"admin@example.com", "password":"<password>"}' -H 'Content-Type: application/json' -H 'Authorization: Bearer tttttt'`,
     response: {
       user: {
         id: 1,
         name: "常用名字",
-        email: "a@jwt.com",
+        email: "admin@example.com",
         roles: [{ role: "admin" }],
       },
       token: "tttttt",
@@ -83,6 +83,9 @@ userRouter.delete(
     }
 
     const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId < 1) {
+      return res.status(400).json({ message: "invalid user id" });
+    }
     await DB.deleteUser(userId);
     res.json({ message: "user deleted" });
   }),
@@ -98,9 +101,27 @@ userRouter.get(
       return res.status(403).json({ message: "unauthorized" });
     }
 
-    const page = parseInt(req.query.page) || 0;
-    const limit = parseInt(req.query.limit) || 10;
-    const nameFilter = req.query.name || "*";
+    let page = 0;
+    if (req.query.page !== undefined) {
+      if (typeof req.query.page !== "string" || !/^\d+$/.test(req.query.page)) {
+        return res.status(400).json({ message: "invalid page parameter" });
+      }
+      page = Number(req.query.page);
+    }
+
+    let limit = 10;
+    if (req.query.limit !== undefined) {
+      if (
+        typeof req.query.limit !== "string" ||
+        !/^\d+$/.test(req.query.limit) ||
+        Number(req.query.limit) < 1
+      ) {
+        return res.status(400).json({ message: "invalid limit parameter" });
+      }
+      limit = Number(req.query.limit);
+    }
+
+    const nameFilter = typeof req.query.name === "string" ? req.query.name : "*";
 
     const [users, more] = await DB.getUsers(page, limit, nameFilter);
     res.json({ users, more });
@@ -114,6 +135,9 @@ userRouter.put(
   asyncHandler(async (req, res) => {
     const { name, email, password } = req.body;
     const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId < 1) {
+      return res.status(400).json({ message: "invalid user id" });
+    }
     const user = req.user;
     if (user.id !== userId && !user.isRole(Role.Admin)) {
       return res.status(403).json({ message: "unauthorized" });

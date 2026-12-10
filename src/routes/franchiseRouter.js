@@ -59,7 +59,28 @@ franchiseRouter.docs = [
 franchiseRouter.get(
   '/',
   asyncHandler(async (req, res) => {
-    const [franchises, more] = await DB.getFranchises(req.user, req.query.page, req.query.limit, req.query.name);
+    let page = 0;
+    if (req.query.page !== undefined) {
+      if (typeof req.query.page !== 'string' || !/^\d+$/.test(req.query.page)) {
+        throw new StatusCodeError('invalid page parameter', 400);
+      }
+      page = Number(req.query.page);
+    }
+
+    let limit = 10;
+    if (req.query.limit !== undefined) {
+      if (
+        typeof req.query.limit !== 'string' ||
+        !/^\d+$/.test(req.query.limit) ||
+        Number(req.query.limit) < 1
+      ) {
+        throw new StatusCodeError('invalid limit parameter', 400);
+      }
+      limit = Number(req.query.limit);
+    }
+
+    const nameFilter = typeof req.query.name === 'string' ? req.query.name : '*';
+    const [franchises, more] = await DB.getFranchises(req.user, page, limit, nameFilter);
     res.json({ franchises, more });
   })
 );

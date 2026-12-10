@@ -3,8 +3,8 @@ const { authRouter, setAuthUser } = require('./routes/authRouter.js');
 const orderRouter = require('./routes/orderRouter.js');
 const franchiseRouter = require('./routes/franchiseRouter.js');
 const userRouter = require('./routes/userRouter.js');
+const { Role } = require('./database/database.js');
 const version = require('./version.json');
-const config = require('./config.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
 
@@ -18,6 +18,9 @@ function getAllowedOrigins() {
   if (process.env.ALLOWED_ORIGINS) {
     return process.env.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean);
   }
+  if (process.env.NODE_ENV === 'production') {
+    return ['https://pizza.smhulme.click'];
+  }
   return DEFAULT_ALLOWED_ORIGINS;
 }
 
@@ -30,9 +33,9 @@ app.use(logger.httpLogger);
 app.use(setAuthUser);
 app.use((req, res, next) => {
   const origin = req.headers.origin;
+  res.setHeader('Vary', 'Origin');
   if (origin && getAllowedOrigins().includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
@@ -47,13 +50,25 @@ apiRouter.use('/user', userRouter);
 apiRouter.use('/order', orderRouter);
 apiRouter.use('/franchise', franchiseRouter);
 
-apiRouter.use('/docs', (req, res) => {
-  res.json({
-    version: version.version,
-    endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
-    config: { factory: config.factory.url, db: config.db.connection.host },
-  });
-});
+apiRouter.get(
+  '/docs',
+  (req, res, next) => {
+    if (process.env.NODE_ENV === 'production' && process.env.ENABLE_API_DOCS !== 'true') {
+      return res.status(404).json({ message: 'unknown endpoint' });
+    }
+    next();
+  },
+  authRouter.authenticateToken,
+  (req, res) => {
+    if (!req.user.isRole(Role.Admin)) {
+      return res.status(403).json({ message: 'unauthorized' });
+    }
+    res.json({
+      version: version.version,
+      endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
+    });
+  }
+);
 
 app.get('/', (req, res) => {
   res.json({
@@ -72,7 +87,7 @@ app.use('*', (req, res) => {
 app.use((err, req, res, next) => {
   logger.unhandledErrorLogger(err, req);
   res.status(err.statusCode ?? 500).json({ message: err.statusCode ? err.message : 'internal server error' });
-  next();
+  void next;
 });
 
 module.exports = app;

@@ -188,3 +188,26 @@ test("regular diner cannot list users", async () => {
     .set("Authorization", `Bearer ${userToken}`);
   expect(res.status).toBe(403);
 });
+
+test("list users rejects invalid page or limit and updateUser rejects invalid userId", async () => {
+  const adminRes = await request(app)
+    .put("/api/auth")
+    .send({ email: "a@jwt.com", password: "admin" });
+  const adminToken = adminRes.body.token;
+
+  const badPageRes = await request(app)
+    .get("/api/user?page=abc")
+    .set("Authorization", `Bearer ${adminToken}`);
+  expect(badPageRes.status).toBe(400);
+
+  const badLimitRes = await request(app)
+    .get("/api/user?limit=bad")
+    .set("Authorization", `Bearer ${adminToken}`);
+  expect(badLimitRes.status).toBe(400);
+
+  const badIdRes = await request(app)
+    .put("/api/user/abc")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ name: "Invalid" });
+  expect(badIdRes.status).toBe(400);
+});

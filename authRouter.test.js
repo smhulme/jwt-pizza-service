@@ -1,9 +1,15 @@
 const request = require("supertest");
 const jwt = require("jsonwebtoken");
 const app = require("./src/service");
+const { authRouter } = require("./src/routes/authRouter");
+const config = require("./src/config");
 
 const testUser = { name: "pizza diner", email: "reg@test.com", password: "a" };
 let testUserAuthToken;
+
+beforeEach(() => {
+  authRouter.resetLoginRateLimit();
+});
 
 beforeAll(async () => {
   testUser.email = Math.random().toString(36).substring(2, 12) + "@test.com";
@@ -99,11 +105,125 @@ test("get root welcome message", async () => {
   expect(res.body.version).toBeDefined();
 });
 
-test("get api docs", async () => {
-  const res = await request(app).get("/api/docs");
-  expect(res.status).toBe(200);
-  expect(res.body.endpoints).toBeDefined();
-  expect(Array.isArray(res.body.endpoints)).toBe(true);
+test("login with missing or empty password returns 400", async () => {
+  const resNoPassword = await request(app)
+    .put("/api/auth")
+    .send({ email: testUser.email });
+  expect(resNoPassword.status).toBe(400);
+
+  const resEmptyPassword = await request(app)
+    .put("/api/auth")
+    .send({ email: testUser.email, password: "" });
+  expect(resEmptyPassword.status).toBe(400);
+
+  const resNoEmail = await request(app)
+    .put("/api/auth")
+    .send({ password: "a" });
+  expect(resNoEmail.status).toBe(400);
+});
+
+test("issued JWT includes exp claim and HS256 algorithm", async () => {
+  const loginRes = await request(app).put("/api/auth").send(testUser);
+  expect(loginRes.status).toBe(200);
+  const decoded = jwt.decode(loginRes.body.token, { complete: true });
+  expect(decoded.header.alg).toBe("HS256");
+  expect(decoded.payload.exp).toBeDefined();
+  expect(decoded.payload.exp).toBeGreaterThan(decoded.payload.iat);
+});
+
+test("alg:none tampered JWT returns 401", async () => {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      id: 1,
+      name: "attacker",
+      email: "attacker@test.com",
+      roles: [{ role: "admin" }],
+    }),
+  ).toString("base64url");
+  const tampered = `${header}.${payload}.`;
+
+  const res = await request(app)
+    .get("/api/user/me")
+    .set("Authorization", `Bearer ${tampered}`);
+  expect(res.status).toBe(401);
+});
+
+test("expired JWT returns 401", async () => {
+  const expiredToken = jwt.sign(
+    { id: 1, name: "expired", email: "expired@test.com", roles: [{ role: "diner" }] },
+    process.env.JWT_SECRET || config.jwtSecret,
+    { algorithm: "HS256", expiresIn: -10 },
+  );
+  const verifyRes = await request(app)
+    .get("/api/user/me")
+    .set("Authorization", `Bearer ${expiredToken}`);
+  expect(verifyRes.status).toBe(401);
+});
+
+test("login rate limiter blocks after 5 failed attempts", async () => {
+  const targetEmail = `ratelimit_${Date.now()}@test.com`;
+  for (let i = 0; i < 5; i++) {
+    const res = await request(app)
+      .put("/api/auth")
+      .send({ email: targetEmail, password: `wrong${i}` });
+    expect(res.status).toBe(404);
+  }
+  const blockedRes = await request(app)
+    .put("/api/auth")
+    .send({ email: targetEmail, password: "wrong5" });
+  expect(blockedRes.status).toBe(429);
+  expect(blockedRes.headers["retry-after"]).toBeDefined();
+});
+
+test("CORS allows allowlisted origin and blocks arbitrary origin", async () => {
+  const allowedRes = await request(app)
+    .get("/")
+    .set("Origin", "https://pizza.smhulme.click");
+  expect(allowedRes.headers["access-control-allow-origin"]).toBe("https://pizza.smhulme.click");
+  expect(allowedRes.headers["access-control-allow-credentials"]).toBe("true");
+  expect(allowedRes.headers.vary).toBe("Origin");
+
+  const evilRes = await request(app)
+    .get("/")
+    .set("Origin", "https://evil.example");
+  expect(evilRes.headers["access-control-allow-origin"]).toBeUndefined();
+  expect(evilRes.headers["access-control-allow-credentials"]).toBeUndefined();
+  expect(evilRes.headers.vary).toBe("Origin");
+});
+
+test("get api docs requires admin and is disabled in production", async () => {
+  const unauthRes = await request(app).get("/api/docs");
+  expect(unauthRes.status).toBe(401);
+
+  const dinerRes = await request(app)
+    .get("/api/docs")
+    .set("Authorization", `Bearer ${testUserAuthToken}`);
+  expect(dinerRes.status).toBe(403);
+
+  const adminLogin = await request(app)
+    .put("/api/auth")
+    .send({ email: "a@jwt.com", password: "admin" });
+  const adminToken = adminLogin.body.token;
+
+  const adminRes = await request(app)
+    .get("/api/docs")
+    .set("Authorization", `Bearer ${adminToken}`);
+  expect(adminRes.status).toBe(200);
+  expect(adminRes.body.endpoints).toBeDefined();
+  expect(Array.isArray(adminRes.body.endpoints)).toBe(true);
+  expect(adminRes.body.config).toBeUndefined();
+
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    const prodRes = await request(app)
+      .get("/api/docs")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(prodRes.status).toBe(404);
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv;
+  }
 });
 
 test("unknown endpoint returns 404", async () => {

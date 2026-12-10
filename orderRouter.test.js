@@ -168,20 +168,77 @@ test("unexpected error without statusCode triggers default 500 handler", async (
   spy.mockRestore();
 });
 
-test("non-admin cannot enable chaos", async () => {
+test("create order ignores client-supplied negative price and uses menu price", async () => {
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      reportUrl: "http://factory.test/report/price-check",
+      jwt: "mocked-price-jwt",
+    }),
+  });
+
+  const menuRes = await request(app).get("/api/order/menu");
+  const targetMenuItem = menuRes.body.find((item) => item.id === menuItemId);
+
   const res = await request(app)
-    .put("/api/order/chaos/true")
-    .set("Authorization", `Bearer ${dinerToken}`);
+    .post("/api/order")
+    .set("Authorization", `Bearer ${dinerToken}`)
+    .send({
+      franchiseId: 1,
+      storeId: 1,
+      items: [{ menuId: menuItemId, description: "Forged", price: -42.5 }],
+    });
+
   expect(res.status).toBe(200);
-  expect(res.body).toEqual({ chaos: false });
+  expect(res.body.order.items[0].price).toBe(Number(targetMenuItem.price));
+  expect(res.body.order.items[0].description).toBe(targetMenuItem.title);
 });
 
-test("admin can toggle chaos and trigger random 500 on order creation", async () => {
+test("get orders with invalid page returns 400 without stack trace", async () => {
+  const res = await request(app)
+    .get("/api/order?page=abc")
+    .set("Authorization", `Bearer ${dinerToken}`);
+  expect(res.status).toBe(400);
+  expect(res.body.stack).toBeUndefined();
+});
+
+test("chaos endpoint is disabled by default", async () => {
   const adminRes = await request(app)
     .put("/api/auth")
     .send({ email: "a@jwt.com", password: "admin" });
   const adminToken = adminRes.body.token;
 
+  const res = await request(app)
+    .put("/api/order/chaos/true")
+    .set("Authorization", `Bearer ${adminToken}`);
+  expect(res.status).toBe(404);
+});
+
+test("non-admin cannot enable chaos when endpoint is opted in", async () => {
+  const prevChaos = process.env.ENABLE_CHAOS_ENDPOINT;
+  process.env.ENABLE_CHAOS_ENDPOINT = "true";
+  try {
+    const res = await request(app)
+      .put("/api/order/chaos/true")
+      .set("Authorization", `Bearer ${dinerToken}`);
+    expect(res.status).toBe(403);
+  } finally {
+    if (prevChaos === undefined) {
+      delete process.env.ENABLE_CHAOS_ENDPOINT;
+    } else {
+      process.env.ENABLE_CHAOS_ENDPOINT = prevChaos;
+    }
+  }
+});
+
+test("admin can toggle chaos and trigger random 500 on order creation when opted in", async () => {
+  const adminRes = await request(app)
+    .put("/api/auth")
+    .send({ email: "a@jwt.com", password: "admin" });
+  const adminToken = adminRes.body.token;
+
+  const prevChaos = process.env.ENABLE_CHAOS_ENDPOINT;
+  process.env.ENABLE_CHAOS_ENDPOINT = "true";
   const randomSpy = jest.spyOn(Math, "random").mockReturnValue(0.1);
   try {
     const enableRes = await request(app)
@@ -207,6 +264,11 @@ test("admin can toggle chaos and trigger random 500 on order creation", async ()
       .set("Authorization", `Bearer ${adminToken}`);
     expect(disableRes.status).toBe(200);
     expect(disableRes.body).toEqual({ chaos: false });
+    if (prevChaos === undefined) {
+      delete process.env.ENABLE_CHAOS_ENDPOINT;
+    } else {
+      process.env.ENABLE_CHAOS_ENDPOINT = prevChaos;
+    }
   }
 });
 

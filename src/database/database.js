@@ -102,6 +102,10 @@ class DB {
   }
 
   async getUser(email, password) {
+    if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
+      throw new StatusCodeError("unknown user", 404);
+    }
+
     const connection = await this.getConnection();
     try {
       const userResult = await this.query(
@@ -110,10 +114,7 @@ class DB {
         [email],
       );
       const user = userResult[0];
-      if (
-        !user ||
-        (password && !(await bcrypt.compare(password, user.password)))
-      ) {
+      if (!user || !(await bcrypt.compare(password, user.password))) {
         throw new StatusCodeError("unknown user", 404);
       }
 
@@ -132,12 +133,42 @@ class DB {
     }
   }
 
+  async getUserById(userId, existingConnection) {
+    const connection = existingConnection || (await this.getConnection());
+    try {
+      const userResult = await this.query(
+        connection,
+        `SELECT * FROM user WHERE id=?`,
+        [userId],
+      );
+      const user = userResult[0];
+      if (!user) {
+        throw new StatusCodeError("unknown user", 404);
+      }
+
+      const roleResult = await this.query(
+        connection,
+        `SELECT * FROM userRole WHERE userId=?`,
+        [user.id],
+      );
+      const roles = roleResult.map((r) => {
+        return { objectId: r.objectId || undefined, role: r.role };
+      });
+
+      return { ...user, roles: roles, password: undefined };
+    } finally {
+      if (!existingConnection) {
+        connection.end();
+      }
+    }
+  }
+
   async getUsers(page = 0, limit = 10, nameFilter = "*") {
     const connection = await this.getConnection();
     const safePage = Math.max(0, Number.parseInt(page, 10) || 0);
     const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 10));
     const offset = safePage * safeLimit;
-    const filter = nameFilter.replace(/\*/g, "%");
+    const filter = (typeof nameFilter === "string" ? nameFilter : "*").replace(/\*/g, "%");
 
     try {
       let users = await this.query(
@@ -192,7 +223,7 @@ class DB {
         const query = `UPDATE user SET ${updates.join(", ")} WHERE id=?`;
         await this.query(connection, query, values);
       }
-      return this.getUser(email, password);
+      return await this.getUserById(userId, connection);
     } finally {
       connection.end();
     }
@@ -355,7 +386,7 @@ class DB {
     const safePage = Math.max(0, Number.parseInt(page, 10) || 0);
     const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 10));
     const offset = safePage * safeLimit;
-    nameFilter = nameFilter.replace(/\*/g, "%");
+    nameFilter = (typeof nameFilter === "string" ? nameFilter : "*").replace(/\*/g, "%");
 
     try {
       let franchises = await this.query(
@@ -399,9 +430,11 @@ class DB {
       }
 
       franchiseIds = franchiseIds.map((v) => v.objectId);
+      const placeholders = franchiseIds.map(() => "?").join(",");
       const franchises = await this.query(
         connection,
-        `SELECT id, name FROM franchise WHERE id in (${franchiseIds.join(",")})`,
+        `SELECT id, name FROM franchise WHERE id in (${placeholders})`,
+        franchiseIds,
       );
       for (const franchise of franchises) {
         await this.getFranchise(franchise);
@@ -495,21 +528,37 @@ class DB {
     return this._getConnection();
   }
 
-  async _getConnection(setUse = true) {
-    const connection = await mysql.createConnection({
-      host: config.db.connection.host,
-      user: config.db.connection.user,
-      password: config.db.connection.password,
+  getDbConfig() {
+    return {
+      host: process.env.DB_HOST || config.db.connection.host,
+      port: process.env.DB_PORT
+        ? Number(process.env.DB_PORT)
+        : config.db.connection.port,
+      user: process.env.DB_USER || config.db.connection.user,
+      password: process.env.DB_PASSWORD || config.db.connection.password,
+      database: process.env.DB_NAME || config.db.connection.database,
       connectTimeout: config.db.connection.connectTimeout,
+    };
+  }
+
+  async _getConnection(setUse = true) {
+    const dbConfig = this.getDbConfig();
+    const connection = await mysql.createConnection({
+      host: dbConfig.host,
+      port: dbConfig.port,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      connectTimeout: dbConfig.connectTimeout,
       decimalNumbers: true,
     });
     if (setUse) {
-      await connection.query(`USE ${config.db.connection.database}`);
+      await connection.query(`USE ${dbConfig.database}`);
     }
     return connection;
   }
 
   async initializeDatabase() {
+    const dbConfig = this.getDbConfig();
     try {
       const connection = await this._getConnection(false);
       try {
@@ -519,9 +568,9 @@ class DB {
         );
 
         await connection.query(
-          `CREATE DATABASE IF NOT EXISTS ${config.db.connection.database}`,
+          `CREATE DATABASE IF NOT EXISTS ${dbConfig.database}`,
         );
-        await connection.query(`USE ${config.db.connection.database}`);
+        await connection.query(`USE ${dbConfig.database}`);
 
         if (!dbExists) {
           console.log("Successfully created database");
@@ -564,16 +613,17 @@ class DB {
         JSON.stringify({
           message: "Error initializing database",
           exception: err.message,
-          connection: config.db.connection,
+          connection: { host: dbConfig.host, database: dbConfig.database },
         }),
       );
     }
   }
 
   async checkDatabaseExists(connection) {
+    const dbConfig = this.getDbConfig();
     const [rows] = await connection.execute(
       `SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?`,
-      [config.db.connection.database],
+      [dbConfig.database],
     );
     return rows.length > 0;
   }
